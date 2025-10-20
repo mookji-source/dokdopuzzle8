@@ -1,0 +1,396 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>독도 퍼즐 맞추기 (8조각) - 터치 지원</title>
+<style>
+  body {
+    background-color: #f0f8ff;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    margin: 0;
+    padding: 0; 
+    flex-direction: column;
+    min-height: 100vh;
+    overflow: hidden; 
+    /* ⚡️ 중요: CSS에서 모든 터치 동작 기본 방지 */
+    touch-action: none; 
+    cursor: default; 
+  }
+  #gameCanvas {
+    background-color: white;
+    border: none;
+    border-radius: 16px;
+    display: block;
+    position: relative;
+    z-index: 10;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="gameCanvas" width="1200" height="700"></canvas> 
+
+<script>
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+
+// 크기 비율 변수: 0.35 (크기 유지)
+const scale = 0.35;
+
+// 미세 보정 값 설정 (크기 유지)
+const ORIGINAL_SCALE = 0.41;
+const SCALE_FACTOR = scale / ORIGINAL_SCALE;
+const FINE_TUNE_X = 21 * SCALE_FACTOR;
+const FINE_TUNE_Y_BOTTOM = 1 * SCALE_FACTOR;
+
+
+// 이미지 로드
+const backgroundImg = new Image();
+backgroundImg.src = "./images/background.png";
+const puzzleImgs = [];
+for (let i = 1; i <= 8; i++) {
+  const img = new Image();
+  img.src = `./images/puzzle${i}.png`;
+  puzzleImgs.push(img);
+}
+const winImg = new Image();
+winImg.src = "./images/win.png";
+
+// 사운드 로드
+const fallSound = new Audio("./sounds/fall.mp3");
+const successSound = new Audio("./sounds/success.mp3");
+
+fallSound.volume = 1.0;
+successSound.volume = 1.0;
+
+
+// 크기 및 위치 계산
+const bgWidth = 1920 * scale; 
+const bgHeight = 1075 * scale; 
+
+// 퍼즐 조각의 실제 그리기 크기
+const puzzleWidth = 445 * scale * 1.01; 
+const puzzleHeight = 506 * scale * 1.002; 
+
+// 캔버스 중앙에 배경판을 배치하기 위한 offsetX와 offsetY 계산
+const offsetX = (canvas.width - bgWidth) / 2; 
+const offsetY = 20; // 정답판 시작 Y 위치
+
+// 배경판의 최대 Y 좌표 (정답판 영역의 가장 낮은 위치)
+const maxBgY = offsetY + bgHeight;
+
+// 퍼즐 초기 위치 재설정: 퍼즐판과 조각 사이의 간격을 좁힘
+const VERTICAL_GAP = 10; // 픽셀 단위로 간격 조정
+const initialY_single_row = maxBgY + VERTICAL_GAP;
+
+const unitW = 445 * scale;
+const gapW = 19 * scale;
+const startX = 36 * scale;
+const startY1 = 24 * scale;
+const gapH = 9 * scale;
+
+const startY2 = offsetY + startY1 + puzzleHeight + gapH + FINE_TUNE_Y_BOTTOM;
+
+// 목표 위치 배열 (배경판 기준)
+const targetPositions = [
+  // 윗줄 (1~4)
+  {x: offsetX + startX, y: offsetY + startY1}, // 0 (조각 1)
+  {x: offsetX + startX + unitW + gapW, y: offsetY + startY1}, // 1 (조각 2)
+  {x: offsetX + startX + (unitW + gapW) * 2, y: offsetY + startY1}, // 2 (조각 3)
+  {x: offsetX + startX + (unitW + gapW) * 3 + (unitW * 0.01), y: offsetY + startY1}, // 3 (조각 4)
+  // 아랫줄 (5~8)
+  {x: offsetX + startX, y: startY2}, // 4 (조각 5)
+  {x: offsetX + startX + unitW + gapW, y: startY2}, // 5 (조각 6)
+  {x: offsetX + startX + (unitW + gapW) * 2, y: startY2}, // 6 (조각 7)
+  {x: offsetX + startX + (unitW + gapW) * 3 + (unitW * 0.01), y: startY2}, // 7 (조각 8)
+];
+
+// 초기 위치 배열 (캔버스 하단에 한 줄로 겹쳐서 배치)
+const overlapSpacing = puzzleWidth * 0.3; 
+const totalPieces = 8;
+const totalWidth = totalPieces * overlapSpacing + (puzzleWidth - overlapSpacing);
+const startBaseX = (canvas.width - totalWidth) / 2;
+
+const basePositions = [];
+for (let i = 0; i < totalPieces; i++) {
+  basePositions.push({
+    x: startBaseX + (i * overlapSpacing),
+    y: initialY_single_row
+  });
+}
+
+
+// 무작위 섞기
+function shuffle(array) {
+  for (let i = array.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [array[i], array[j]] = [array[j], array[i]];
+  }
+  return array;
+}
+
+const shuffledIndices = shuffle(Array.from({length: 8}, (_, i) => i));
+
+// 퍼즐 객체 생성 시, 원본 인덱스를 저장합니다.
+const puzzlePieces = shuffledIndices.map((originalIndex, shuffledPosIndex) => ({
+  x: basePositions[shuffledPosIndex].x,
+  y: basePositions[shuffledPosIndex].y,
+  originalIndex: originalIndex,
+  placed: false
+}));
+
+
+let dragging = false;
+let dragIndex = -1;
+let offsetDragX = 0, offsetDragY = 0;
+
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  // 배경 이미지 중앙 배치
+  ctx.drawImage(backgroundImg, offsetX, offsetY, bgWidth, bgHeight);
+
+  // 퍼즐 그리기
+  puzzlePieces.forEach((p, i) => {
+    const img = puzzleImgs[p.originalIndex];
+    let w = puzzleWidth;
+    let h = puzzleHeight;
+    
+    // 조각 3, 7의 미세 너비 보정은 그리기에서만 적용
+    if (p.originalIndex === 2 || p.originalIndex === 6) w *= 1.01;
+    
+    let drawX = p.x;
+    // 조각 4, 8의 미세 X 위치 보정은 그리기에서만 적용
+    if (p.originalIndex === 3 || p.originalIndex === 7) drawX -= FINE_TUNE_X;
+
+    ctx.drawImage(img, drawX, p.y, w, h);
+  });
+}
+
+// ----------------------------------------------------
+// 🎯 터치 및 마우스 이벤트 통합 로직 (핵심 수정 부분)
+// ----------------------------------------------------
+
+/**
+ * 마우스 이벤트나 터치 이벤트에서 캔버스 내부 상대 좌표를 추출합니다.
+ */
+function getEventCoords(e) {
+  const rect = canvas.getBoundingClientRect();
+  let clientX, clientY;
+
+  if (e.touches && e.touches.length > 0) {
+    // touchstart, touchmove
+    clientX = e.touches[0].clientX;
+    clientY = e.touches[0].clientY;
+  } else if (e.changedTouches && e.changedTouches.length > 0) {
+     // touchend
+    clientX = e.changedTouches[0].clientX;
+    clientY = e.changedTouches[0].clientY;
+  }
+  else {
+    // mouse events
+    clientX = e.clientX;
+    clientY = e.clientY;
+  }
+  
+  // 캔버스 내부 좌표로 변환
+  const offsetX = clientX - rect.left;
+  const offsetY = clientY - rect.top;
+  
+  return { offsetX, offsetY };
+}
+
+// 드래그 시작 (mousedown, touchstart)
+function handleDragStart(e) {
+  // ⚡️ 중요: 터치 및 마우스 이벤트의 기본 동작 무조건 방지
+  e.preventDefault(); 
+  
+  if (dragging) return;
+
+
+  const { offsetX: mx, offsetY: my } = getEventCoords(e);
+  let found = false;
+
+  for (let i = puzzlePieces.length - 1; i >= 0; i--) {
+    const p = puzzlePieces[i];
+    if (p.placed) continue;
+
+    let checkX = p.x;
+    // 4번, 8번 조각의 클릭 영역 X 좌표 보정 적용 (draw 로직과 동일)
+    if (p.originalIndex === 3 || p.originalIndex === 7) checkX -= FINE_TUNE_X; 
+
+    // 클릭 영역 검사
+    if (mx >= checkX && mx <= checkX + puzzleWidth &&
+        my >= p.y && my <= p.y + puzzleHeight) {
+      dragging = true;
+      
+      // 조각을 맨 위로 올림
+      const pieceToDrag = puzzlePieces.splice(i, 1)[0];
+      puzzlePieces.push(pieceToDrag);
+      dragIndex = puzzlePieces.length - 1;
+      
+      // 드래그 오프셋 계산은 보정되지 않은 p.x를 사용
+      offsetDragX = mx - p.x;
+      offsetDragY = my - p.y;
+      found = true;
+      break;
+    }
+  }
+  if (found) draw();
+}
+
+// 드래그 중 (mousemove, touchmove)
+function handleDragMove(e) {
+  if (dragging && dragIndex !== -1) {
+    // ⚡️ 중요: 이동 중에도 기본 동작 방지
+    e.preventDefault(); 
+    
+    const { offsetX: mx, offsetY: my } = getEventCoords(e);
+    puzzlePieces[dragIndex].x = mx - offsetDragX;
+    puzzlePieces[dragIndex].y = my - offsetDragY;
+    draw();
+  }
+}
+
+// 드래그 끝 (mouseup, touchend)
+function handleDragEnd(e) {
+  // 터치 이벤트가 종료될 때까지 기다림 (멀티 터치 방지)
+  if (e.touches && e.touches.length > 0) return; 
+
+  if (dragging && dragIndex !== -1) {
+    const piece = puzzlePieces[dragIndex];
+    const target = targetPositions[piece.originalIndex];
+
+    const originalShuffledPosIndex = shuffledIndices.findIndex(val => val === piece.originalIndex);
+
+    // ⚡️ 목표 위치까지의 거리를 계산하기 위해 현재 위치에 보정 값을 역으로 적용
+    let correctedDropX = piece.x;
+    if (piece.originalIndex === 3 || piece.originalIndex === 7) correctedDropX -= FINE_TUNE_X;
+
+    // 거리 계산
+    const dx = correctedDropX - target.x;
+    const dy = piece.y - target.y;
+
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    const snapTolerance = 80;
+
+    if (distance < snapTolerance) {
+      // ✅ 정답 위치 스냅
+      // 최종 x 위치는 보정되지 않은 target.x를 기준으로 FINE_TUNE_X를 더해야함
+      piece.x = target.x;
+      if (piece.originalIndex === 3 || piece.originalIndex === 7) {
+          piece.x += FINE_TUNE_X; // 그리기 시 보정이 적용되므로 여기서 보정된 값 저장
+      }
+      piece.y = target.y;
+      piece.placed = true;
+      successSound.currentTime = 0;
+      successSound.play();
+      checkAllPlaced();
+    } else {
+      // ❌ 실패 시 원래 초기 위치로 복귀
+      fallSound.currentTime = 0;
+      fallSound.play();
+      const startX = piece.x, startY = piece.y;
+      const endX = basePositions[originalShuffledPosIndex].x;
+      const endY = basePositions[originalShuffledPosIndex].y;
+      let progress = 0;
+      function returnAnim() {
+        progress += 0.1;
+        piece.x = startX + (endX - startX) * progress;
+        piece.y = startY + (endY - startY) * progress;
+        draw();
+        if (progress < 1) requestAnimationFrame(returnAnim);
+      }
+      requestAnimationFrame(returnAnim);
+    }
+  }
+  dragging = false;
+  dragIndex = -1;
+  draw();
+}
+
+// ----------------------------------------------------
+// ⚡️ 이벤트 리스너 등록 (document에 move/end 등록)
+// ----------------------------------------------------
+
+// 마우스 이벤트: 캔버스에서 시작, document에서 이동/끝
+canvas.addEventListener("mousedown", handleDragStart);
+document.addEventListener("mousemove", handleDragMove); 
+document.addEventListener("mouseup", handleDragEnd); 
+
+// 터치 이벤트: 캔버스에서 시작, document에서 이동/끝
+canvas.addEventListener("touchstart", handleDragStart);
+document.addEventListener("touchmove", handleDragMove); 
+document.addEventListener("touchend", handleDragEnd); 
+
+
+// ----------------------------------------------------
+// 🧩 퍼즐 완성 및 애니메이션 로직 (기존과 동일)
+// ----------------------------------------------------
+
+// 퍼즐 완성 체크 및 애니메이션 함수
+function checkAllPlaced() {
+  if (puzzlePieces.filter(p => p.placed).length === 8) {
+    canvas.style.pointerEvents = 'none';
+
+    setTimeout(() => {
+      successSound.currentTime = 0;
+      successSound.play();
+      startWipeAnimation(); // 애니메이션 실행
+    }, 500);
+  }
+}
+
+// '닦아내기' 애니메이션 함수
+function startWipeAnimation() {
+  let wipeProgress = 0;
+  const duration = 120;
+  let frame = 0;
+
+  function animateWipe() {
+    frame++;
+    if (frame > duration) {
+      // 애니메이션 종료 후 문구 표시 로직은 이 코드에선 삭제됨
+      return;
+    }
+
+    wipeProgress = bgWidth * (frame / duration);
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    ctx.drawImage(winImg, offsetX, offsetY, bgWidth, bgHeight);
+    
+    let clipX = offsetX + wipeProgress;
+    let clipW = bgWidth - wipeProgress;
+    
+    ctx.fillStyle = 'white';
+    ctx.fillRect(clipX, offsetY, clipW, bgHeight);
+
+    requestAnimationFrame(animateWipe);
+  }
+
+  if (winImg.complete) {
+    animateWipe();
+  } else {
+    winImg.onload = animateWipe;
+  }
+}
+
+
+// 이미지 로드 후 시작
+let loaded = 0;
+const total = 1 + puzzleImgs.length + 1;
+function checkLoaded() {
+  loaded++;
+  if (loaded === total) draw();
+}
+backgroundImg.onload = checkLoaded;
+winImg.onload = checkLoaded;
+puzzleImgs.forEach(img => img.onload = checkLoaded);
+</script>
+</body>
+</html>
